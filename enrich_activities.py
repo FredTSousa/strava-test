@@ -30,6 +30,23 @@ def update_cookie_in_supabase(novo_cookie: str):
     supabase.table("system_config").upsert({"key": "strava_cookie", "value": novo_cookie}).execute()
 
 
+SCAN_WATERMARK_KEY = "enrich_scan_watermark"
+
+
+def get_scan_watermark() -> str:
+    # 🟢 Everything in strava_raw_feed with fetched_at before this point is confirmed
+    # already enriched (or permanently unenrichable), so fetch_candidates never has to
+    # re-download its raw_json again. Falls back to MIN_START_DATE on first-ever run.
+    res = supabase.table("system_config").select("value").eq("key", SCAN_WATERMARK_KEY).execute()
+    if res.data:
+        return res.data[0]["value"]
+    return MIN_START_DATE
+
+
+def update_scan_watermark(value: str):
+    supabase.table("system_config").upsert({"key": SCAN_WATERMARK_KEY, "value": value}).execute()
+
+
 def build_session(cookie: str):
     # 🟢 Cabeçalhos copiados de uma requisição real (Postman) para /activities/{id},
     # trocando apenas o cookie pelo guardado na DB. chrome146 é o perfil mais próximo
@@ -182,14 +199,22 @@ def get_processed_id_virtuals() -> set:
     return processed
 
 
-def fetch_candidates(processed_ids: set, batch_size: int):
+def fetch_candidates(permanently_processed_ids: set, exclude_ids: set, batch_size: int, scan_from: str):
+    # 🟢 Starts at the persisted watermark instead of offset 0, so a table full of
+    # already-enriched rows doesn't get its raw_json re-downloaded on every single run.
+    # Also tracks the fetched_at of the earliest row NOT in permanently_processed_ids
+    # (as opposed to exclude_ids, which also hides rows only skipped for this run) so a
+    # row that merely failed transiently this run still gets retried on a future run.
     candidates = []
+    earliest_unresolved_fetched_at = None
+    last_fetched_at_seen = None
     page_size = 500
     offset = 0
     while len(candidates) < batch_size:
         res = supabase.table("strava_raw_feed") \
-            .select("id_virtual, raw_json") \
+            .select("id_virtual, raw_json, fetched_at") \
             .gte("raw_json->>start_date", MIN_START_DATE) \
+            .gte("fetched_at", scan_from) \
             .order("fetched_at") \
             .range(offset, offset + page_size - 1) \
             .execute()
@@ -198,16 +223,24 @@ def fetch_candidates(processed_ids: set, batch_size: int):
             break
 
         for row in rows:
-            if row["id_virtual"] not in processed_ids:
+            last_fetched_at_seen = row["fetched_at"]
+            if earliest_unresolved_fetched_at is None and row["id_virtual"] not in permanently_processed_ids:
+                earliest_unresolved_fetched_at = row["fetched_at"]
+            if len(candidates) < batch_size and row["id_virtual"] not in exclude_ids:
                 candidates.append(row)
-                if len(candidates) >= batch_size:
-                    break
 
         if len(rows) < page_size:
             break
         offset += page_size
 
-    return candidates
+    if earliest_unresolved_fetched_at is not None:
+        next_scan_from = earliest_unresolved_fetched_at
+    elif last_fetched_at_seen is not None:
+        next_scan_from = last_fetched_at_seen
+    else:
+        next_scan_from = scan_from
+
+    return candidates, next_scan_from
 
 
 def record_enrichment(id_virtual: str, status: str, detail=None):
@@ -240,6 +273,7 @@ def enrich_pending_activities():
     # (ou até o cookie expirar), em vez de parar depois de um único lote.
     permanently_processed_ids = get_processed_id_virtuals()
     attempted_this_run = set()
+    scan_from = get_scan_watermark()
 
     total_enriched = 0
     total_skipped = 0
@@ -247,7 +281,11 @@ def enrich_pending_activities():
 
     while not stop:
         exclude_ids = permanently_processed_ids | attempted_this_run
-        rows = fetch_candidates(exclude_ids, BATCH_SIZE)
+        rows, next_scan_from = fetch_candidates(permanently_processed_ids, exclude_ids, BATCH_SIZE, scan_from)
+
+        if next_scan_from != scan_from:
+            scan_from = next_scan_from
+            update_scan_watermark(scan_from)
 
         if not rows:
             print("Nothing left to enrich.")

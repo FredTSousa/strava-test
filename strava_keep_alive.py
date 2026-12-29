@@ -193,12 +193,14 @@ def run_keep_alive():
         "Cookie": cookie_atual 
     })
     
-    # Lista onde vamos acumular TODOS os treinos dos 4 requests antes de mandar para a DB
+    # Lista onde vamos acumular TODOS os treinos dos vários requests antes de mandar para a DB
     todas_atividades_encontradas = []
     
     # Variáveis de controlo da paginação
     proximo_cursor = None
-    MAX_REQUESTS = 4
+    # 🟢 O Strava só expõe ~5 páginas do feed do clube; 6 cobre tudo (o loop pára sozinho no fim).
+    # Com 4, atividades tornadas visíveis tarde (mantêm a posição original no feed) perdiam-se.
+    MAX_REQUESTS = 6
     
     for i in range(1, MAX_REQUESTS + 1):
         print(f"\n🔄 --- A EXECUTAR REQUISIÇÃO {i} DE {MAX_REQUESTS} ---")

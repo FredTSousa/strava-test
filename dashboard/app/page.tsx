@@ -1,5 +1,6 @@
 "use client";
 export const dynamic = "force-dynamic"; 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { getSupabase } from "./utils/supabase";
 
@@ -418,6 +419,10 @@ export default function DashboardPage() {
             </div>
 
             <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto border-t border-slate-800/60 pt-3 sm:pt-0 sm:border-none">
+              <Link href="/links" className="rounded-lg border border-slate-700 hover:border-slate-600 bg-slate-950 px-3 py-1.5 text-xs font-medium transition">
+                Ligações prováveis
+              </Link>
+
               <button
                 onClick={handleLogout}
                 className="rounded-lg border border-slate-700 hover:border-red-500/40 hover:text-red-400 bg-slate-950 px-3 py-1.5 text-xs font-medium transition focus:outline-none"
